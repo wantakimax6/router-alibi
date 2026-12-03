@@ -14,8 +14,14 @@
 // a pension, and a name that is not "the box". The turn lands because
 // the listener expects an apology for your big moment and gets the
 // router's own job hunt instead.
+//
+// Revision note: validation now counts Unicode code points (not
+// UTF-16 code units), rejects text that cannot round-trip through
+// UTF-8 unchanged, and the program reads the written file back to
+// confirm it is byte-identical to the validated line before
+// reporting success. The alibi line itself is untouched.
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const ALIBI =
@@ -32,9 +38,26 @@ function checkLine(line: string): void {
   // The gate counts characters, not bytes, and refuses whitespace-only
   // text, so validate exactly those conditions here — plus the
   // single-line requirement the judge's brief asks for.
-  if (line.length < MIN_CHARS || line.length > MAX_CHARS) {
+  //
+  // Count Unicode code points, not UTF-16 code units: String.length
+  // counts one astral character (an emoji, one code point) as two, so
+  // a line with such characters could pass this check yet fail the
+  // gate. Spreading iterates code points, so the count matches what
+  // the judge sees. This alibi uses only BMP characters (an em dash
+  // and an accented e), so its count stays 137 either way.
+  const chars = [...line].length;
+  if (chars < MIN_CHARS || chars > MAX_CHARS) {
     throw new Error(
-      `Alibi is ${line.length} characters, outside the ${MIN_CHARS}-${MAX_CHARS} gate.`,
+      `Alibi is ${chars} characters, outside the ${MIN_CHARS}-${MAX_CHARS} gate.`,
+    );
+  }
+  // A lone surrogate has no valid UTF-8 encoding: Node would write it
+  // as U+FFFD, silently changing the text that was just validated.
+  // Encoding to UTF-8 and back must reproduce the line exactly, or
+  // the line can never be written faithfully.
+  if (Buffer.from(line, "utf8").toString("utf8") !== line) {
+    throw new Error(
+      "Alibi must be valid UTF-8 text: it contains characters that cannot be written as UTF-8.",
     );
   }
   if (line.trim().length === 0) {
@@ -63,7 +86,17 @@ async function main(): Promise<void> {
 
   await mkdir(outputDir, { recursive: true });
   await writeFile(outputPath, ALIBI, "utf8");
-  console.log(`Wrote ${ALIBI.length} characters to ${outputPath}`);
+  // Verify the round trip: read the file back and compare it with the
+  // validated line. If the write, the encoding, or the filesystem
+  // changed anything, fail loudly instead of handing the judge a
+  // different line than the one that passed checkLine.
+  const written = await readFile(outputPath, "utf8");
+  if (written !== ALIBI) {
+    throw new Error(
+      `File ${outputPath} does not match the validated alibi after writing.`,
+    );
+  }
+  console.log(`Wrote ${[...ALIBI].length} characters to ${outputPath}`);
 }
 
 main().catch((error: unknown) => {
